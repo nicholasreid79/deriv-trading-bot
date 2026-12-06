@@ -27,11 +27,9 @@ def markets():
         connection = websocket.create_connection(
             DERIV_URL, timeout=10
         )
-        connection.send(json.dumps({
-            "active_symbols": "brief",
-            "product_type": "basic"
-        }))
-
+    connection.send(json.dumps({
+    "active_symbols": "brief"
+}))
         response = json.loads(connection.recv())
 
         if "error" in response:
