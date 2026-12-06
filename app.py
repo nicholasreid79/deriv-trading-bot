@@ -99,3 +99,65 @@ def price():
     finally:
         if connection is not None:
             connection.close()
+@app.route("/signal")
+def signal():
+    connection = None
+
+    try:
+        connection = websocket.create_connection(
+            DERIV_URL,
+            timeout=10
+        )
+
+        connection.send(json.dumps({
+            "ticks_history": SYMBOL,
+            "count": 20,
+            "end": "latest",
+            "style": "ticks"
+        }))
+
+        response = json.loads(connection.recv())
+
+        if "error" in response:
+            return jsonify({
+                "status": "error",
+                "message": response["error"].get("message")
+            }), 502
+
+        prices = response.get("history", {}).get("prices", [])
+
+        if len(prices) < 2:
+            return jsonify({
+                "status": "error",
+                "message": "Not enough price data"
+            }), 502
+
+        first_price = float(prices[0])
+        last_price = float(prices[-1])
+
+        if last_price > first_price:
+            direction = "UP"
+        elif last_price < first_price:
+            direction = "DOWN"
+        else:
+            direction = "SIDEWAYS"
+
+        return jsonify({
+            "status": "connected",
+            "symbol": SYMBOL,
+            "direction": direction,
+            "first_price": first_price,
+            "latest_price": last_price,
+            "trading_enabled": False,
+            "message": "Signal only. No trades placed."
+        })
+
+    except Exception as error:
+        return jsonify({
+            "status": "error",
+            "message": str(error)
+        }), 502
+
+    finally:
+        if connection is not None:
+            connection.close()
