@@ -74,7 +74,6 @@ def price():
 
         connection.send(json.dumps({
             "ticks": SYMBOL,
-            "subscribe": 0
         }))
 
         response = json.loads(connection.recv())
