@@ -6,6 +6,7 @@ app = Flask(__name__)
 
 DERIV_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 
+
 @app.route("/")
 def home():
     return jsonify({
@@ -16,26 +17,33 @@ def home():
         "message": "Bot is running. No trades are being placed."
     })
 
+
 @app.route("/health")
 def health():
     return jsonify({"status": "healthy"})
 
+
 @app.route("/markets")
 def markets():
     connection = None
+
     try:
         connection = websocket.create_connection(
-            DERIV_URL, timeout=10
+            DERIV_URL,
+            timeout=10
         )
-    connection.send(json.dumps({
-    "active_symbols": "brief"
-}))
+
+        request = {
+            "active_symbols": "brief"
+        }
+
+        connection.send(json.dumps(request))
         response = json.loads(connection.recv())
 
         if "error" in response:
             return jsonify({
                 "status": "error",
-                "message": response["error"].get("message")
+                "message": response["error"].get("message", "Deriv returned an error")
             }), 502
 
         return jsonify({
@@ -50,5 +58,5 @@ def markets():
         }), 502
 
     finally:
-        if connection:
+        if connection is not None:
             connection.close()
