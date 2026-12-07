@@ -1,7 +1,7 @@
 from flask import Flask, jsonify
 import websocket
 import json
-
+from datetime import datetime, timezone
 app = Flask(__name__)
 
 DERIV_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
@@ -141,6 +141,8 @@ def signal():
         else:
             direction = "SIDEWAYS"
         signal_history.append({
+                        "timestamp": 
+            datetime.now(timezone.utc).isoformat(),
             "symbol": SYMBOL,
             "direction": direction,
             "first_price": first_price,
