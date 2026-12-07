@@ -295,4 +295,4 @@ async function generateSignal(button) {
 
 </body>
 </html>
-""", signals=list(signal_history))
+""".replace("\u00a0", " "), signals=list(signal_history))
