@@ -1,4 +1,4 @@
-from flask import Flask, jsonify
+from flask import Flask, jsonify, render_template_string
 import websocket
 import json
 from datetime import datetime, timezone
@@ -180,3 +180,119 @@ def history():
         "trading_enabled": False,
         "signals": signal_history
     })
+@app.route("/dashboard")
+def dashboard():
+    return render_template_string("""
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Deriv Trading Bot</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        body {
+            background: #0f172a;
+            color: white;
+            font-family: Arial, sans-serif;
+            padding: 20px;
+        }
+        h1 { color: #38bdf8; }
+        .panel {
+            background: #1e293b;
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+        }
+        .UP { color: #22c55e; }
+        .DOWN { color: #ef4444; }
+        .SIDEWAYS { color: #facc15; }
+        button {
+            background: #15803d;
+            color: white;
+            padding: 14px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            padding: 12px;
+            border-bottom: 1px solid #334155;
+            text-align: left;
+        }
+        .table-wrap { overflow-x: auto; }
+    </style>
+</head>
+<body>
+
+<h1>Deriv Trading Bot</h1>
+<p>Volatility 100 (1s) Index</p>
+
+<div class="panel">
+    <p>Dashboard: Online</p>
+    <p>Mode: Signal testing only</p>
+    <p>Automatic Trading: DISABLED</p>
+    <h2>Total Signals: {{ signals|length }}</h2>
+
+    {% if signals %}
+    <h2 class="{{ signals[-1].direction }}">
+        {{ signals[-1].direction }}
+    </h2>
+    <h2>Latest Price: {{ signals[-1].latest_price }}</h2>
+    {% else %}
+    <p>No signals recorded yet.</p>
+    {% endif %}
+
+    <button onclick="generateSignal(this)">
+        Generate Signal
+    </button>
+    <p id="message"></p>
+</div>
+
+<div class="panel">
+    <h2>Signal History</h2>
+    <div class="table-wrap">
+    <table>
+        <tr>
+            <th>Time (UTC)</th>
+            <th>Direction</th>
+            <th>First Price</th>
+            <th>Latest Price</th>
+        </tr>
+        {% for s in signals|reverse %}
+        <tr>
+            <td>{{ s.timestamp }}</td>
+            <td class="{{ s.direction }}">{{ s.direction }}</td>
+            <td>{{ s.first_price }}</td>
+            <td>{{ s.latest_price }}</td>
+        </tr>
+        {% endfor %}
+    </table>
+    </div>
+</div>
+
+<script>
+async function generateSignal(button) {
+    button.disabled = true;
+    document.getElementById("message").textContent =
+        "Generating signal...";
+    try {
+        const response = await fetch("/signal", {cache: "no-store"});
+        const data = await response.json();
+        if (!response.ok || data.status !== "connected") {
+            throw new Error(data.message || "Signal failed");
+        }
+        window.location.reload();
+    } catch (error) {
+        document.getElementById("message").textContent =
+            error.message;
+        button.disabled = false;
+    }
+}
+</script>
+
+</body>
+</html>
+""", signals=list(signal_history))
