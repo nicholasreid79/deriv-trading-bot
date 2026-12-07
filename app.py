@@ -182,7 +182,7 @@ def history():
     })
 @app.route("/dashboard")
 def dashboard():
-    return render_template_string("""
+    return render_template_string("""
 <!DOCTYPE html>
 <html>
 <head>
