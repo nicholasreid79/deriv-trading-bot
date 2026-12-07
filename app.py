@@ -6,8 +6,7 @@ app = Flask(__name__)
 
 DERIV_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 SYMBOL = "1HZ100V"
-
-
+signal_history = []
 @app.route("/")
 def home():
     return jsonify({
@@ -141,6 +140,15 @@ def signal():
             direction = "DOWN"
         else:
             direction = "SIDEWAYS"
+        signal_history.append({
+            "symbol": SYMBOL,
+            "direction": direction,
+            "first_price": first_price,
+            "latest_price": last_price
+        })
+
+        if len(signal_history) > 100:
+            signal_history.pop(0)
 
         return jsonify({
             "status": "connected",
@@ -161,3 +169,12 @@ def signal():
     finally:
         if connection is not None:
             connection.close()
+
+@app.route("/history")
+def history():
+    return jsonify({
+        "status": "success",
+        "total_signals": len(signal_history),
+        "trading_enabled": False,
+        "signals": signal_history
+    })
