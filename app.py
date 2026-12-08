@@ -5,6 +5,7 @@ import threading
 import time
 import os
 import hmac
+import uuid
 import psycopg2
 from psycopg2.extras import Json
 from contextlib import closing, contextmanager
@@ -18,13 +19,14 @@ EVALUATION_TICKS = 10
 STRATEGY = "v2_consensus"
 HISTORY_TICKS = 120
 HORIZONS = (5, 10, 30, 60)
-signal_lock = threading.Lock()
+job_lock = threading.Lock()
+job = {}
 
 
 @app.before_request
 def protect_dashboard():
     # Optional HTTP Basic protection; configure both variables on the host.
-    if request.endpoint in {"dashboard", "signal", "history", "database_health"}:
+    if request.endpoint in {"dashboard", "signal", "signal_status", "history", "database_health"}:
         password = os.environ.get("BOT_PASSWORD")
         if password:
             auth = request.authorization
@@ -271,13 +273,38 @@ def outcome(entry, expiry, direction):
 
 @app.route("/signal", methods=["POST"])
 def signal():
+    with job_lock:
+        if job.get("status") == "running":
+            return jsonify(status="running", job_id=job["job_id"]), 202
+        job_id = uuid.uuid4().hex
+        job.clear()
+        job.update(job_id=job_id, status="running", progress=0)
+        try:
+            threading.Thread(target=run_job, daemon=True).start()
+        except Exception:
+            job.update(status="error", message="Could not start test.")
+            return jsonify(**job), 503
+    return jsonify(status="running", job_id=job_id), 202
 
-    if not signal_lock.acquire(blocking=False):
-        return jsonify(
-            status="error",
-            message="A test is already running."
-        ), 409
+@app.route("/signal-status/<job_id>")
+def signal_status(job_id):
+    with job_lock:
+        if job.get("job_id") != job_id:
+            return jsonify(status="error", message="Test unavailable; check history before retrying."), 404
+        return jsonify(**job)
 
+def run_job():
+    try:
+        with app.app_context():
+            data = app.make_response(run_test()).get_json()
+        with job_lock:
+            job.update(data)
+    except Exception:
+        app.logger.exception("Background test failed")
+        with job_lock:
+            job.update(status="error", message="Background test failed; check logs.")
+
+def run_test():
     connection = None
 
     try:
@@ -370,6 +397,8 @@ def signal():
 
                 previous_epoch = epoch
                 future.append(float(tick["quote"]))
+                with job_lock:
+                    job["progress"] = max(0, len(future) - 1)
 
             entry = future[0]
             expiry = future[EVALUATION_TICKS]
@@ -412,8 +441,7 @@ def signal():
                 connection.close(timeout=1)
         except Exception:
             app.logger.warning("WebSocket close failed", exc_info=True)
-        finally:
-            signal_lock.release()
+
 
 
 # PERMANENT HISTORY
@@ -531,7 +559,7 @@ def dashboard():
 
 <body>
 
-<h1>Deriv Trading Bot V2</h1>
+<h1>Deriv Trading Bot V2.1</h1>
 <p>Volatility 100 (1s) Index</p>
 
 <div class="panel">
@@ -708,6 +736,14 @@ function scheduleAuto() {
     }, 60000);
 }
 
+async function readJson(response) {
+    const content = response.headers.get("content-type") || "";
+    if (!content.includes("application/json")) throw new Error("Server returned HTTP " + response.status + " instead of JSON. Check Render logs.");
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || "HTTP " + response.status);
+    return data;
+}
+
 async function generateSignal(button) {
 
     button.disabled = true;
@@ -722,11 +758,17 @@ async function generateSignal(button) {
             cache: "no-store"
         });
 
-        const data = await response.json();
-
-        if (!response.ok || data.status !== "connected") {
-            throw new Error(data.message || "Signal failed");
+        let data = await readJson(response);
+        if (data.status !== "running" || !data.job_id) throw new Error("Could not start test");
+        const jobId = data.job_id;
+        const deadline = Date.now() + 180000;
+        while (data.status === "running") {
+            if (Date.now() > deadline) throw new Error("Progress check expired; check history before retrying.");
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            data = await readJson(await fetch("/signal-status/" + encodeURIComponent(jobId), {cache: "no-store"}));
+            document.getElementById("message").textContent = "Testing: " + (data.progress || 0) + " / 60 ticks";
         }
+        if (data.status !== "connected") throw new Error(data.message || "Signal failed");
 
         window.location.reload();
 
