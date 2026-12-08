@@ -39,7 +39,6 @@ def database():
     with closing(psycopg2.connect(
         os.environ["DATABASE_URL"],
         connect_timeout=10,
-        options="-c statement_timeout=10000 -c lock_timeout=5000"
     )) as conn:
         with conn:
             yield conn
