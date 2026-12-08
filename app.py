@@ -15,6 +15,9 @@ app = Flask(__name__)
 DERIV_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 SYMBOL = "1HZ100V"
 EVALUATION_TICKS = 10
+STRATEGY = "v2_consensus"
+HISTORY_TICKS = 120
+HORIZONS = (5, 10, 30, 60)
 signal_lock = threading.Lock()
 
 
@@ -87,6 +90,27 @@ def load_history():
 
             counts = dict(cursor.fetchall())
 
+            cursor.execute("""
+                SELECT record->>'result', COUNT(*) FROM signal_history
+                WHERE record->>'strategy' = %s GROUP BY record->>'result'
+            """, (STRATEGY,))
+            v2 = dict(cursor.fetchall())
+            cursor.execute("""
+                SELECT h.key, h.value, COUNT(*) FROM signal_history
+                CROSS JOIN LATERAL jsonb_each_text(COALESCE(record->'horizon_results', '{}'::jsonb)) h
+                WHERE record->>'strategy' = %s GROUP BY h.key, h.value
+            """, (STRATEGY,))
+            horizon_counts = {str(h): {} for h in HORIZONS}
+            for h, result, count in cursor.fetchall():
+                horizon_counts.setdefault(h, {})[result] = count
+
+    legacy = {k: n-v2.get(k,0) for k,n in counts.items()}
+    def summarize(c):
+        w,l = c.get("WIN",0),c.get("LOSS",0)
+        return {"total":sum(c.values()), "wins":w, "losses":l,
+                "ties":c.get("TIE",0), "skipped":c.get("SKIPPED",0),
+                "accuracy":round(100*w/(w+l),1) if w+l else None}
+    counts = v2
     wins = counts.get("WIN", 0)
     losses = counts.get("LOSS", 0)
     ties = counts.get("TIE", 0)
@@ -103,6 +127,8 @@ def load_history():
         ) if wins + losses else None
     }
 
+    stats["legacy"] = summarize(legacy)
+    stats["horizons"] = {h:summarize(c) for h,c in horizon_counts.items()}
     return signals, stats
 
 
@@ -208,6 +234,39 @@ def price():
         }), 502
 
 
+# Experimental indicators; scores are agreement counts, not probabilities.
+def ema_series(values, period):
+    alpha = 2 / (period + 1)
+    out = [values[0]]
+    for value in values[1:]:
+        out.append(alpha * value + (1 - alpha) * out[-1])
+    return out
+
+
+def analyze_prices(prices):
+    fast = ema_series(prices, 9)[-1]
+    slow = ema_series(prices, 21)[-1]
+    changes = [b-a for a,b in zip(prices[-15:-1], prices[-14:])]
+    gain = sum(max(x, 0) for x in changes)
+    loss = sum(max(-x, 0) for x in changes)
+    rsi = 100 * gain / (gain + loss) if gain + loss else 50
+    macd = [a-b for a,b in zip(ema_series(prices,12), ema_series(prices,26))]
+    histogram = macd[-1] - ema_series(macd,9)[-1]
+    momentum = prices[-1] - prices[-6]
+    votes = [fast-slow, rsi-50, histogram, momentum]
+    up = sum(x > 0 for x in votes)
+    down = sum(x < 0 for x in votes)
+    direction = "UP" if up == 4 else "DOWN" if down == 4 else "SIDEWAYS"
+    return direction, {"agreement": max(up,down), "ema9": fast, "ema21": slow,
+                       "rsi14_simple": rsi, "macd_histogram": histogram, "momentum5": momentum}
+
+
+def outcome(entry, expiry, direction):
+    if entry == expiry:
+        return "TIE"
+    return "WIN" if (expiry > entry) == (direction == "UP") else "LOSS"
+
+
 # SIGNAL TESTING
 
 @app.route("/signal", methods=["POST"])
@@ -229,7 +288,7 @@ def signal():
 
         connection.send(json.dumps({
             "ticks_history": SYMBOL,
-            "count": 20,
+            "count": HISTORY_TICKS,
             "end": "latest",
             "style": "ticks"
         }))
@@ -243,19 +302,12 @@ def signal():
             "history", {}
         ).get("prices", [])
 
-        if len(prices) < 20:
+        if len(prices) < HISTORY_TICKS:
             raise ValueError("Not enough price data")
 
-        first_price = float(prices[0])
-        last_price = float(prices[-1])
-
-        if last_price > first_price:
-            direction = "UP"
-        elif last_price < first_price:
-            direction = "DOWN"
-        else:
-            direction = "SIDEWAYS"
-
+        prices = [float(p) for p in prices]
+        first_price, last_price = prices[0], prices[-1]
+        direction, indicators = analyze_prices(prices)
         decision_time = time.time()
 
         record = {
@@ -263,6 +315,9 @@ def signal():
                 timezone.utc
             ).isoformat(),
             "symbol": SYMBOL,
+            "strategy": STRATEGY,
+            "indicators": indicators,
+            "horizon_results": {},
             "direction": direction,
             "first_price": first_price,
             "latest_price": last_price,
@@ -278,11 +333,11 @@ def signal():
                 "subscribe": 1
             }))
 
-            deadline = time.monotonic() + 25
+            deadline = time.monotonic() + 100
             previous_epoch = decision_time
             future = []
 
-            while len(future) < EVALUATION_TICKS + 1:
+            while len(future) < max(HORIZONS) + 1:
 
                 remaining = deadline - time.monotonic()
 
@@ -317,19 +372,12 @@ def signal():
                 future.append(float(tick["quote"]))
 
             entry = future[0]
-            expiry = future[-1]
-
-            if entry == expiry:
-                result = "TIE"
-            elif (expiry > entry) == (direction == "UP"):
-                result = "WIN"
-            else:
-                result = "LOSS"
-
+            expiry = future[EVALUATION_TICKS]
             record.update(
                 entry_price=entry,
                 expiry_price=expiry,
-                result=result
+                result=outcome(entry, expiry, direction),
+                horizon_results={str(h): outcome(entry, future[h], direction) for h in HORIZONS}
             )
 
         save_signal(record)
@@ -483,7 +531,7 @@ def dashboard():
 
 <body>
 
-<h1>Deriv Trading Bot</h1>
+<h1>Deriv Trading Bot V2</h1>
 <p>Volatility 100 (1s) Index</p>
 
 <div class="panel">
@@ -500,7 +548,7 @@ def dashboard():
 
     {% if db_status == 'CONNECTED' %}
 
-    <h2>Total Signals: {{ stats.total }}</h2>
+    <h2>V2 Test Attempts: {{ stats.total }}</h2>
 
     <p>
         Wins: {{ stats.wins }} |
@@ -509,7 +557,7 @@ def dashboard():
         Skipped: {{ stats.skipped }}
     </p>
 
-    <h2>Directional Accuracy:
+    <h2>V2 Directional Accuracy (10 ticks):
         {% if stats.accuracy is not none %}
             {{ stats.accuracy }}%
         {% else %}
@@ -517,6 +565,13 @@ def dashboard():
         {% endif %}
     </h2>
 
+    <p>Original strategy: {{ stats.legacy.wins }} wins / {{ stats.legacy.losses }} losses; accuracy {{ stats.legacy.accuracy if stats.legacy.accuracy is not none else "—" }}%</p>
+    <h3>V2 horizon comparison (same predictions)</h3>
+    <table><tr><th>Ticks</th><th>Wins</th><th>Losses</th><th>Ties</th><th>Accuracy</th></tr>
+    {% for h, v in stats.horizons.items() %}
+    <tr><td>{{ h }}</td><td>{{ v.wins }}</td><td>{{ v.losses }}</td><td>{{ v.ties }}</td><td>{{ v.accuracy ~ '%' if v.accuracy is not none else '—' }}</td></tr>
+    {% endfor %}</table>
+    <p>Indicator agreement is not a calibrated probability. No accuracy improvement is assumed.</p>
     <p>
         Automatic testing requires this browser tab to remain open.
         Results saved in PostgreSQL.
@@ -567,7 +622,7 @@ def dashboard():
         <table>
             <tr>
                 <th>Time (UTC)</th>
-                <th>Direction</th>
+                <th>Strategy</th><th>Agreement</th><th>Direction</th>
                 <th>First Price</th>
                 <th>Latest Price</th>
                 <th>Entry Price</th>
@@ -578,7 +633,7 @@ def dashboard():
             {% for s in signals|reverse %}
 
             <tr>
-                <td>{{ s.timestamp }}</td>
+                <td>{{ s.timestamp }}</td><td>{{ s.strategy|default("Original") }}</td><td>{{ s.indicators.agreement ~ "/4" if s.indicators is defined else "—" }}</td>
 
                 <td class="{{ s.direction }}">
                     {{ s.direction }}
@@ -658,7 +713,7 @@ async function generateSignal(button) {
     button.disabled = true;
 
     document.getElementById("message").textContent =
-        "Testing next 10 ticks...";
+        "Testing up to 60 ticks...";
 
     try {
         const response = await fetch("/signal", {
