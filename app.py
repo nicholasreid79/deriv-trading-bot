@@ -294,11 +294,13 @@ def signal_status(job_id):
         return jsonify(**job)
 
 def run_job():
+    app.logger.warning("V2.2 test started")
     try:
         with app.app_context():
             data = app.make_response(run_test()).get_json()
         with job_lock:
             job.update(data)
+        app.logger.warning("V2.2 test finished: %s / %s", data.get("status"), data.get("result"))
     except Exception:
         app.logger.exception("Background test failed")
         with job_lock:
@@ -744,6 +746,25 @@ async function readJson(response) {
     return data;
 }
 
+async function pollStatus(jobId) {
+    for (let attempt = 1; attempt <= 5; attempt++) {
+        let response;
+        try {
+            response = await fetch("/signal-status/" + encodeURIComponent(jobId), {cache: "no-store"});
+        } catch (error) {
+            if (attempt === 5) throw new Error("Progress connection lost after 5 attempts. Refresh to check saved history before starting another test.");
+            document.getElementById("message").textContent = "Reconnecting to test (" + attempt + "/5)...";
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            continue;
+        }
+        if ([502, 503, 504].includes(response.status) && attempt < 5) {
+            await new Promise(resolve => setTimeout(resolve, 3000));
+            continue;
+        }
+        return await readJson(response);
+    }
+}
+
 async function generateSignal(button) {
 
     button.disabled = true;
@@ -752,12 +773,17 @@ async function generateSignal(button) {
         "Testing up to 60 ticks...";
 
     try {
-        const response = await fetch("/signal", {
+        let response;
+        try {
+        response = await fetch("/signal", {
             method: "POST",
             headers: {"X-Bot-Request": "1"},
             cache: "no-store"
         });
 
+        } catch (error) {
+            throw new Error("Could not confirm test start. Refresh and check history before retrying. Render logs: POST /signal.");
+        }
         let data = await readJson(response);
         if (data.status !== "running" || !data.job_id) throw new Error("Could not start test");
         const jobId = data.job_id;
@@ -765,7 +791,7 @@ async function generateSignal(button) {
         while (data.status === "running") {
             if (Date.now() > deadline) throw new Error("Progress check expired; check history before retrying.");
             await new Promise(resolve => setTimeout(resolve, 2000));
-            data = await readJson(await fetch("/signal-status/" + encodeURIComponent(jobId), {cache: "no-store"}));
+            data = await pollStatus(jobId);
             document.getElementById("message").textContent = "Testing: " + (data.progress || 0) + " / 60 ticks";
         }
         if (data.status !== "connected") throw new Error(data.message || "Signal failed");
