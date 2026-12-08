@@ -650,7 +650,7 @@ function scheduleAuto() {
                 scheduleAuto();
             }
         }
-    }, 3000);
+    }, 60000);
 }
 
 async function generateSignal(button) {
