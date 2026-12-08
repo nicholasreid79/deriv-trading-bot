@@ -21,12 +21,12 @@ signal_lock = threading.Lock()
 
 @contextmanager
 def database():
-    with closing(psycopg2.connect(
-        os.environ["DATABASE_URL"],
-        connect_timeout=10
-    )) as conn:
-        with conn:
-            yield conn
+    with closing(psycopg2.connect(
+        os.environ["DATABASE_URL"],
+        connect_timeout=10
+    )) as conn:
+        with conn:
+            yield conn
 
 
 
